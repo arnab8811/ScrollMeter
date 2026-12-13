@@ -45,8 +45,8 @@ class ScrollAccessibilityService : AccessibilityService() {
     private val ticker = object : Runnable {
         override fun run() {
             val now = System.currentTimeMillis()
-            refreshForegroundApp()
             recordForegroundTime(now)
+            refreshForegroundApp()
             updateBubbles()
             handler.postDelayed(this, 1000L)
         }

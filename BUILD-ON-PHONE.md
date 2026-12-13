@@ -27,3 +27,13 @@ GitHub's cloud runner compiles the APK; your phone is only used to upload source
 - Keep the repository private if you do not want the source code public.
 - The GitHub Actions workflow runs on GitHub's hosted Linux runner. No Android SDK or Gradle installation is needed on your phone.
 - The APK has not been compiled or tested in this workspace.
+
+
+## Updating an existing GitHub repository to the floating-bubble version
+If you already have the ScrollMeter repository cloned in Termux:
+1. Copy/replace the project files with this updated package, preserving `.github/workflows/android-apk.yml`.
+2. From the project directory run:
+   `git add -A`
+   `git commit -m "Add floating usage and scroll bubbles"`
+   `git push`
+3. Open the repository Actions tab and download the artifact from the newest successful run.

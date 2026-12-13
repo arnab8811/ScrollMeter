@@ -34,3 +34,14 @@ The scroll counter counts accessibility scroll events, **not unique posts, Reels
 - Scroll-event totals are coarse estimates and may miss gestures.
 - The current dashboard aggregates daily scroll events across the selected period; it does not yet show a day-by-day chart or export.
 - If you uninstall the app or clear its data, locally stored scroll aggregates are removed.
+
+
+## Version 2: floating session bubbles
+- The accessibility service now displays a compact draggable overlay while one of the four tracked apps is foregrounded.
+- The overlay shows elapsed time in the current app session and scroll events observed in that session.
+- It hides when a different app's window-state event is received.
+- It uses Android's `TYPE_ACCESSIBILITY_OVERLAY`, so it does not request the separate "Display over other apps" permission.
+- Accessibility is a sensitive permission. The service filters package names and does not request access to window contents. The user should enable it only after reviewing this behaviour.
+
+## Important implementation limitation
+The foreground session timer shown in the bubble is a session timer based on accessibility window-state events. It is not a replacement for Android's historical UsageStats totals. Some launcher/device transitions may delay hide/show events.

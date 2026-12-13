@@ -82,7 +82,14 @@ fun ScrollMeterScreen() {
                     PermissionRow("Accessibility tracking", accessibilityEnabled, "Enable scroll tracking") {
                         context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     }
-                    Text("Android requires these permissions. ScrollMeter processes event metadata locally and does not inspect message text.", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "Why these permissions are needed:\\n• Usage Access reads foreground time for Facebook, Facebook Lite, Instagram and YouTube.\\n• Accessibility detects scroll events and displays the small floating timer/counter while one of those apps is open.\\n\\nThe service filters events by those four package names, does not retrieve screen content, and does not read messages, passwords or typed text. Scroll totals are event estimates, not exact unique posts or videos. Data stays on this phone.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        if (accessibilityEnabled) "Floating bubbles should appear when you open a tracked app." else "Enable Accessibility tracking to activate the floating bubbles.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
                 }
                 item { Text("App breakdown", style = MaterialTheme.typography.titleLarge) }
                 if (stats.isEmpty()) {

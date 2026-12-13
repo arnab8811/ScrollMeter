@@ -14,6 +14,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.util.Log
 import android.widget.TextView
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -38,6 +39,7 @@ class ScrollAccessibilityService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private val pendingScrollCounts = mutableMapOf<String, Runnable>()
     private val scrollQuietPeriodMs = 450L
+    private val lastYouTubeLogAt = mutableMapOf<Int, Long>()
     private val usagePrefs by lazy {
         getSharedPreferences("daily_app_usage", MODE_PRIVATE)
     }
@@ -64,6 +66,20 @@ class ScrollAccessibilityService : AccessibilityService() {
         if (event == null) return
         val pkg = event.packageName?.toString() ?: return
         if (pkg !in tracked) return
+
+        // Log event metadata only for YouTube; never read or log screen text/content.
+        if (pkg == "com.google.android.youtube") {
+            val now = System.currentTimeMillis()
+            val lastLogged = lastYouTubeLogAt[event.eventType] ?: 0L
+            if (now - lastLogged >= 500L) {
+                lastYouTubeLogAt[event.eventType] = now
+                Log.d(
+                    "ScrollMeterEvents",
+                    "YouTube eventType=${event.eventType}, class=${event.className}, " +
+                        "contentChangeTypes=${event.contentChangeTypes}"
+                )
+            }
+        }
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
@@ -225,10 +241,10 @@ class ScrollAccessibilityService : AccessibilityService() {
     private fun updateBubbles() {
         val pkg = activePackage ?: return
         val totalSeconds = dailyUsageSeconds(pkg)
-        val totalMinutes = totalSeconds / 60L
-        val hours = totalMinutes / 60L
-        val minutes = totalMinutes % 60L
-        val time = String.format(Locale.getDefault(), "%02d:%02d", hours, minutes)
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        val time = String.format(Locale.getDefault(), "%02d:%02d:%02d", hours, minutes, seconds)
         timerBubble?.text = "⏱  " + (tracked[pkg] ?: "App") + "  " + time
         scrollBubble?.text = "↕  " + sessionScrolls + " scrolls"
     }

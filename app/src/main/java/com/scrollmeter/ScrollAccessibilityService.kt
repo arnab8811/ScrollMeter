@@ -9,6 +9,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -33,6 +34,8 @@ class ScrollAccessibilityService : AccessibilityService() {
     private var activePackage: String? = null
     private var sessionStartedAt = 0L
     private var sessionScrolls = 0L
+    private val lastCountedScrollAt = mutableMapOf<String, Long>()
+    private val scrollDebounceMs = 700L
     private val handler = Handler(Looper.getMainLooper())
 
     private val ticker = object : Runnable {
@@ -60,9 +63,16 @@ class ScrollAccessibilityService : AccessibilityService() {
             activatePackage(pkg)
         }
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
-            sessionScrolls++
-            ScrollCounter.record(applicationContext, pkg, System.currentTimeMillis())
-            updateBubbles()
+            // A single fling can generate several accessibility scroll callbacks.
+            // Count at most one event per app within the debounce window.
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val last = lastCountedScrollAt[pkg] ?: 0L
+            if (nowElapsed - last >= scrollDebounceMs) {
+                lastCountedScrollAt[pkg] = nowElapsed
+                sessionScrolls++
+                ScrollCounter.record(applicationContext, pkg, System.currentTimeMillis())
+                updateBubbles()
+            }
         }
     }
 

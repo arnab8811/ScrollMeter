@@ -35,6 +35,9 @@ class ScrollAccessibilityService : AccessibilityService() {
     private var scrollParams: WindowManager.LayoutParams? = null
     private var activePackage: String? = null
     private var sessionScrolls = 0L
+    private var youtubeEventCount = 0L
+    private var youtubeScrolledEventCount = 0L
+    private var youtubeContentChangedCount = 0L
     private var lastUsageTickAt = 0L
     private val handler = Handler(Looper.getMainLooper())
     private val pendingScrollCounts = mutableMapOf<String, Runnable>()
@@ -69,6 +72,9 @@ class ScrollAccessibilityService : AccessibilityService() {
 
         // Log event metadata only for YouTube; never read or log screen text/content.
         if (pkg == "com.google.android.youtube") {
+            youtubeEventCount++
+            if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) youtubeScrolledEventCount++
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) youtubeContentChangedCount++
             val now = System.currentTimeMillis()
             val lastLogged = lastYouTubeLogAt[event.eventType] ?: 0L
             if (now - lastLogged >= 500L) {
@@ -246,7 +252,11 @@ class ScrollAccessibilityService : AccessibilityService() {
         val seconds = totalSeconds % 60L
         val time = String.format(Locale.getDefault(), "%02d:%02d:%02d", hours, minutes, seconds)
         timerBubble?.text = "⏱  " + (tracked[pkg] ?: "App") + "  " + time
-        scrollBubble?.text = "↕  " + sessionScrolls + " scrolls"
+        scrollBubble?.text = if (pkg == "com.google.android.youtube") {
+            "↕  $sessionScrolls scrolls · E:$youtubeEventCount S:$youtubeScrolledEventCount C:$youtubeContentChangedCount"
+        } else {
+            "↕  $sessionScrolls scrolls"
+        }
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()

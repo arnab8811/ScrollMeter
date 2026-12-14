@@ -41,6 +41,7 @@ class ScrollAccessibilityService : AccessibilityService() {
     private var lastUsageTickAt = 0L
     private val handler = Handler(Looper.getMainLooper())
     private val pendingScrollCounts = mutableMapOf<String, Runnable>()
+    private val lastScrollPositions = mutableMapOf<String, Pair<Int, Int>>()
     private val scrollQuietPeriodMs = 450L
     private val lastYouTubeLogAt = mutableMapOf<Int, Long>()
     private val usagePrefs by lazy {
@@ -92,7 +93,19 @@ class ScrollAccessibilityService : AccessibilityService() {
             activatePackage(pkg)
         }
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
-            // Coalesce callback bursts from one scroll/fling into one count.
+            // Ignore events that do not identify a scrollable view or a real position change.
+            // Some apps emit TYPE_VIEW_SCROLLED for layout/content updates as well.
+            if (!event.isScrollable) return
+            val x = event.scrollX
+            val y = event.scrollY
+            if (x < 0 && y < 0) return
+
+            val viewKey = "$pkg:${event.className}"
+            val currentPosition = Pair(x, y)
+            val previousPosition = lastScrollPositions.put(viewKey, currentPosition)
+            if (previousPosition == null || previousPosition == currentPosition) return
+
+            // Coalesce position changes from one continuous scroll/fling into one count.
             pendingScrollCounts[pkg]?.let(handler::removeCallbacks)
             val countAfterQuietPeriod = Runnable {
                 pendingScrollCounts.remove(pkg)
@@ -267,6 +280,7 @@ class ScrollAccessibilityService : AccessibilityService() {
         handler.removeCallbacks(ticker)
         pendingScrollCounts.values.forEach(handler::removeCallbacks)
         pendingScrollCounts.clear()
+        lastScrollPositions.clear()
         try { timerBubble?.let { windowManager.removeView(it) } } catch (_: Exception) {}
         try { scrollBubble?.let { windowManager.removeView(it) } } catch (_: Exception) {}
         super.onDestroy()

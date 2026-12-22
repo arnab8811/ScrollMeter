@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">ScrollMeter</string>
-    <string name="accessibility_description">ScrollMeter uses accessibility event metadata only to count scroll events in Facebook, Facebook Lite, Instagram and YouTube and show a floating usage timer. It does not retrieve screen content or read messages.</string>
+    <string name="accessibility_description">ScrollMeter reads limited accessibility metadata, including vertical scroll deltas and view identifiers, to estimate scroll movements in Facebook, Facebook Lite, Instagram and YouTube and show a floating usage timer. It does not read visible text, messages, passwords or typed text.</string>
 </resources>

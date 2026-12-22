@@ -84,7 +84,7 @@ fun ScrollMeterScreen() {
                         context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     }
                     Text(
-                        "Why these permissions are needed:\n• Usage Access reads foreground time for Facebook, Facebook Lite, Instagram and YouTube.\n• Accessibility detects scroll events and displays the small floating timer/counter while one of those apps is open.\n\nThe service filters events by those four package names, does not retrieve screen content, and does not read messages, passwords or typed text. Scroll totals are event estimates, not exact unique posts or videos. Data stays on this phone.",
+                        "Why these permissions are needed:\n• Usage Access reads foreground time for Facebook, Facebook Lite, Instagram and YouTube.\n• Accessibility detects scroll events and displays the small floating timer/counter while one of those apps is open.\n\nThe service filters events by those four package names and reads limited accessibility metadata such as scroll deltas and view identifiers to estimate vertical scroll movements. It does not read visible text, messages, passwords or typed text. Because Android does not expose a passive global touch-release signal to this service, totals are estimates and may not equal deliberate finger swipes. Data stays on this phone.",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text(
@@ -114,7 +114,7 @@ fun ScrollMeterScreen() {
                     }
                 }
                 item {
-                    Text("Important: Android provides foreground app duration. The accessibility service counts scroll events in the four selected apps. It cannot reliably identify each distinct Reel/Short, and some app screens may not emit scroll events.", style = MaterialTheme.typography.bodySmall)
+                    Text("Important: Android provides foreground app duration. The accessibility service estimates vertical scroll movements from accessibility event deltas. It cannot prove that each movement came from a deliberate finger swipe, and some app screens may not emit scroll events.", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }

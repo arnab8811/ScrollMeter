@@ -7,18 +7,21 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
-import android.util.Log
 import android.widget.TextView
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 class ScrollAccessibilityService : AccessibilityService() {
     private val tracked = mapOf(
@@ -31,19 +34,18 @@ class ScrollAccessibilityService : AccessibilityService() {
     private lateinit var windowManager: WindowManager
     private var timerBubble: TextView? = null
     private var scrollBubble: TextView? = null
-    private var timerParams: WindowManager.LayoutParams? = null
-    private var scrollParams: WindowManager.LayoutParams? = null
     private var activePackage: String? = null
-    private var sessionScrolls = 0L
     private var youtubeEventCount = 0L
     private var youtubeScrolledEventCount = 0L
     private var youtubeContentChangedCount = 0L
     private var lastUsageTickAt = 0L
+
     private val handler = Handler(Looper.getMainLooper())
     private val pendingScrollCounts = mutableMapOf<String, Runnable>()
-    private val lastScrollPositions = mutableMapOf<String, Pair<Int, Int>>()
-    private val scrollQuietPeriodMs = 450L
+    private val legacyScrollPositions = mutableMapOf<String, Pair<Int, Int>>()
     private val lastYouTubeLogAt = mutableMapOf<Int, Long>()
+    private val scrollQuietPeriodMs = 450L
+
     private val usagePrefs by lazy {
         getSharedPreferences("daily_app_usage", MODE_PRIVATE)
     }
@@ -71,60 +73,93 @@ class ScrollAccessibilityService : AccessibilityService() {
         val pkg = event.packageName?.toString() ?: return
         if (pkg !in tracked) return
 
-        // Log event metadata only for YouTube; never read or log screen text/content.
         if (pkg == "com.google.android.youtube") {
             youtubeEventCount++
-            if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) youtubeScrolledEventCount++
-            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) youtubeContentChangedCount++
+            if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+                youtubeScrolledEventCount++
+            }
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+                youtubeContentChangedCount++
+            }
+
             val now = System.currentTimeMillis()
             val lastLogged = lastYouTubeLogAt[event.eventType] ?: 0L
             if (now - lastLogged >= 500L) {
                 lastYouTubeLogAt[event.eventType] = now
+                val deltaY = if (Build.VERSION.SDK_INT >= 28) event.scrollDeltaY else event.scrollY
+                val deltaX = if (Build.VERSION.SDK_INT >= 28) event.scrollDeltaX else event.scrollX
                 Log.d(
                     "ScrollMeterEvents",
-                    "YouTube eventType=${event.eventType}, class=${event.className}, " +
-                        "contentChangeTypes=${event.contentChangeTypes}"
+                    "YouTube type=${event.eventType}, class=${event.className}, " +
+                        "scrollable=${event.isScrollable}, deltaX=$deltaX, deltaY=$deltaY"
                 )
             }
         }
 
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-            event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             activatePackage(pkg)
+            return
         }
-        if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
-            // Ignore events that do not identify a scrollable view or a real position change.
-            // Some apps emit TYPE_VIEW_SCROLLED for layout/content updates as well.
-            if (!event.isScrollable) return
-            val x = event.scrollX
-            val y = event.scrollY
-            if (x < 0 && y < 0) return
 
-            val viewKey = "$pkg:${event.className}"
-            val currentPosition = Pair(x, y)
-            val previousPosition = lastScrollPositions.put(viewKey, currentPosition)
-            if (previousPosition == null || previousPosition == currentPosition) return
+        if (event.eventType != AccessibilityEvent.TYPE_VIEW_SCROLLED) return
+        if (!isMeaningfulVerticalScroll(event)) return
 
-            // Coalesce position changes from one continuous scroll/fling into one count.
-            pendingScrollCounts[pkg]?.let(handler::removeCallbacks)
-            val countAfterQuietPeriod = Runnable {
-                pendingScrollCounts.remove(pkg)
-                if (activePackage == pkg) {
-                    sessionScrolls++
-                    ScrollCounter.record(applicationContext, pkg, System.currentTimeMillis())
-                    updateBubbles()
-                }
+        // Accessibility may send many position updates for one continuous drag/fling.
+        // Count one scroll burst after the event stream has been quiet for 450 ms.
+        pendingScrollCounts[pkg]?.let(handler::removeCallbacks)
+        val countAfterQuietPeriod = Runnable {
+            pendingScrollCounts.remove(pkg)
+            if (activePackage == pkg) {
+                ScrollCounter.record(applicationContext, pkg, System.currentTimeMillis())
+                updateBubbles()
             }
-            pendingScrollCounts[pkg] = countAfterQuietPeriod
-            handler.postDelayed(countAfterQuietPeriod, scrollQuietPeriodMs)
+        }
+        pendingScrollCounts[pkg] = countAfterQuietPeriod
+        handler.postDelayed(countAfterQuietPeriod, scrollQuietPeriodMs)
+    }
+
+    private fun isMeaningfulVerticalScroll(event: AccessibilityEvent): Boolean {
+        if (!event.isScrollable) return false
+
+        val minimumDeltaPx = dp(12)
+        if (Build.VERSION.SDK_INT >= 28) {
+            // Prefer explicit movement deltas. A changed absolute position alone can be
+            // caused by a recycled/rebound view or a layout refresh.
+            val deltaY = event.scrollDeltaY.toLong()
+            val deltaX = event.scrollDeltaX.toLong()
+            return abs(deltaY) >= minimumDeltaPx && abs(deltaY) > abs(deltaX)
+        }
+
+        // Android 8 and older do not expose scrollDeltaX/Y. Use a stricter position
+        // fallback, scoped to the window and accessibility source when available.
+        val viewKey = scrollSourceKey(event)
+        val currentPosition = Pair(event.scrollX, event.scrollY)
+        val previousPosition = legacyScrollPositions.put(viewKey, currentPosition) ?: return false
+        val deltaX = (currentPosition.first - previousPosition.first).toLong()
+        val deltaY = (currentPosition.second - previousPosition.second).toLong()
+        return abs(deltaY) >= minimumDeltaPx && abs(deltaY) > abs(deltaX)
+    }
+
+    private fun scrollSourceKey(event: AccessibilityEvent): String {
+        val fallback = "${event.packageName}:${event.windowId}:${event.className}"
+        val source = try {
+            event.source
+        } catch (_: Exception) {
+            null
+        } ?: return fallback
+
+        return try {
+            val sourceId = source.viewIdResourceName ?: source.className?.toString() ?: "unknown"
+            "${event.packageName}:${event.windowId}:$sourceId"
+        } catch (_: Exception) {
+            fallback
+        } finally {
+            source.recycle()
         }
     }
 
     private fun activatePackage(pkg: String) {
-        if (activePackage != pkg) {
-            activePackage = pkg
-            sessionScrolls = 0L
-        }
+        activePackage = pkg
         showBubbles(true)
     }
 
@@ -134,18 +169,61 @@ class ScrollAccessibilityService : AccessibilityService() {
         val pkg = activePackage ?: return
         if (previous <= 0L) return
 
-        // Avoid adding a large amount of time after the service is paused or resumed.
-        val elapsedSeconds = ((now - previous).coerceAtLeast(0L) / 1000L).coerceAtMost(5L)
-        if (elapsedSeconds == 0L) return
+        // Preserve elapsed milliseconds instead of rounding down every one-second tick.
+        // Cap the interval so a delayed callback cannot add a long false usage block.
+        val elapsedMillis = (now - previous).coerceIn(0L, 5000L)
+        if (elapsedMillis == 0L) return
+        addUsageInterval(pkg, now - elapsedMillis, now)
+    }
 
-        val day = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(now))
-        val key = "$pkg:$day:seconds"
-        usagePrefs.edit().putLong(key, usagePrefs.getLong(key, 0L) + elapsedSeconds).apply()
+    private fun addUsageInterval(pkg: String, startMillis: Long, endMillis: Long) {
+        var cursor = startMillis
+        while (cursor < endMillis) {
+            val dayCalendar = Calendar.getInstance().apply {
+                timeInMillis = cursor
+                add(Calendar.DAY_OF_YEAR, 1)
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val nextMidnight = dayCalendar.timeInMillis
+            val segmentEnd = minOf(endMillis, nextMidnight)
+            val day = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(cursor))
+            val millisKey = "$pkg:$day:millis"
+            val legacySecondsKey = "$pkg:$day:seconds"
+            val storedMillis = if (usagePrefs.contains(millisKey)) {
+                usagePrefs.getLong(millisKey, 0L)
+            } else {
+                usagePrefs.getLong(legacySecondsKey, 0L) * 1000L
+            }
+            usagePrefs.edit()
+                .putLong(millisKey, storedMillis + (segmentEnd - cursor))
+                .apply()
+            cursor = segmentEnd
+        }
     }
 
     private fun dailyUsageSeconds(pkg: String): Long {
         val day = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
-        return usagePrefs.getLong("$pkg:$day:seconds", 0L)
+        val millisKey = "$pkg:$day:millis"
+        val legacySecondsKey = "$pkg:$day:seconds"
+        val totalMillis = if (usagePrefs.contains(millisKey)) {
+            usagePrefs.getLong(millisKey, 0L)
+        } else {
+            usagePrefs.getLong(legacySecondsKey, 0L) * 1000L
+        }
+        return totalMillis / 1000L
+    }
+
+    private fun dailyScrollTotal(pkg: String): Long {
+        val startOfDay = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        return ScrollCounter.total(applicationContext, pkg, startOfDay, System.currentTimeMillis())
     }
 
     private fun refreshForegroundApp() {
@@ -159,7 +237,7 @@ class ScrollAccessibilityService : AccessibilityService() {
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
                 val isForeground = event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND ||
-                    (android.os.Build.VERSION.SDK_INT >= 29 &&
+                    (Build.VERSION.SDK_INT >= 29 &&
                         event.eventType == UsageEvents.Event.ACTIVITY_RESUMED)
                 if (isForeground && event.timeStamp >= latest) {
                     latest = event.timeStamp
@@ -180,13 +258,16 @@ class ScrollAccessibilityService : AccessibilityService() {
     }
 
     private fun createBubbles() {
-        timerBubble = makeBubble("⏱  ScrollMeter  00:00", intArrayOf(Color.rgb(0, 190, 210), Color.rgb(70, 90, 210)))
-        scrollBubble = makeBubble("↕  0 scrolls", intArrayOf(Color.rgb(125, 75, 220), Color.rgb(205, 65, 170)))
-
-        timerParams = createParams(dp(12), dp(116))
-        scrollParams = createParams(dp(12), dp(166))
-        addBubble(timerBubble, timerParams)
-        addBubble(scrollBubble, scrollParams)
+        timerBubble = makeBubble(
+            "⏱  ScrollMeter  00:00:00",
+            intArrayOf(Color.rgb(0, 190, 210), Color.rgb(70, 90, 210))
+        )
+        scrollBubble = makeBubble(
+            "↕  0 scrolls",
+            intArrayOf(Color.rgb(125, 75, 220), Color.rgb(205, 65, 170))
+        )
+        addBubble(timerBubble, createParams(dp(12), dp(116)))
+        addBubble(scrollBubble, createParams(dp(12), dp(166)))
     }
 
     private fun makeBubble(label: String, colors: IntArray): TextView = TextView(this).apply {
@@ -219,13 +300,14 @@ class ScrollAccessibilityService : AccessibilityService() {
         this.y = y
     }
 
-    private fun addBubble(view: TextView?, lp: WindowManager.LayoutParams?) {
-        if (view == null || lp == null) return
+    private fun addBubble(view: TextView?, lp: WindowManager.LayoutParams) {
+        if (view == null) return
         view.setOnTouchListener(object : View.OnTouchListener {
             private var startX = 0
             private var startY = 0
             private var downX = 0f
             private var downY = 0f
+
             override fun onTouch(v: View, event: MotionEvent): Boolean {
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
@@ -238,15 +320,21 @@ class ScrollAccessibilityService : AccessibilityService() {
                     MotionEvent.ACTION_MOVE -> {
                         lp.x = startX + (downX - event.rawX).toInt()
                         lp.y = startY + (event.rawY - downY).toInt()
-                        try { windowManager.updateViewLayout(v, lp) } catch (_: Exception) {}
+                        try {
+                            windowManager.updateViewLayout(v, lp)
+                        } catch (_: Exception) {
+                        }
                         return true
                     }
-                    MotionEvent.ACTION_UP -> return true
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> return true
                 }
                 return false
             }
         })
-        try { windowManager.addView(view, lp) } catch (_: Exception) {}
+        try {
+            windowManager.addView(view, lp)
+        } catch (_: Exception) {
+        }
     }
 
     private fun showBubbles(show: Boolean) {
@@ -264,11 +352,13 @@ class ScrollAccessibilityService : AccessibilityService() {
         val minutes = (totalSeconds % 3600L) / 60L
         val seconds = totalSeconds % 60L
         val time = String.format(Locale.getDefault(), "%02d:%02d:%02d", hours, minutes, seconds)
-        timerBubble?.text = "⏱  " + (tracked[pkg] ?: "App") + "  " + time
+        timerBubble?.text = "⏱  ${tracked[pkg] ?: "App"}  $time"
+
+        val todayScrolls = dailyScrollTotal(pkg)
         scrollBubble?.text = if (pkg == "com.google.android.youtube") {
-            "↕  $sessionScrolls scrolls · E:$youtubeEventCount S:$youtubeScrolledEventCount C:$youtubeContentChangedCount"
+            "↕  $todayScrolls today · E:$youtubeEventCount S:$youtubeScrolledEventCount C:$youtubeContentChangedCount"
         } else {
-            "↕  $sessionScrolls scrolls"
+            "↕  $todayScrolls today"
         }
     }
 
@@ -280,9 +370,15 @@ class ScrollAccessibilityService : AccessibilityService() {
         handler.removeCallbacks(ticker)
         pendingScrollCounts.values.forEach(handler::removeCallbacks)
         pendingScrollCounts.clear()
-        lastScrollPositions.clear()
-        try { timerBubble?.let { windowManager.removeView(it) } } catch (_: Exception) {}
-        try { scrollBubble?.let { windowManager.removeView(it) } } catch (_: Exception) {}
+        legacyScrollPositions.clear()
+        try {
+            timerBubble?.let { windowManager.removeView(it) }
+        } catch (_: Exception) {
+        }
+        try {
+            scrollBubble?.let { windowManager.removeView(it) }
+        } catch (_: Exception) {
+        }
         super.onDestroy()
     }
 }

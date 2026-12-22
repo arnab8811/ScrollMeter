@@ -42,6 +42,7 @@ class ScrollAccessibilityService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
     private val pendingScrollCounts = mutableMapOf<String, Runnable>()
+    private val pendingScrollDistances = mutableMapOf<String, Int>()
     private val legacyScrollPositions = mutableMapOf<String, Pair<Int, Int>>()
     private val lastYouTubeLogAt = mutableMapOf<Int, Long>()
     private val scrollQuietPeriodMs = 450L
@@ -102,42 +103,49 @@ class ScrollAccessibilityService : AccessibilityService() {
         }
 
         if (event.eventType != AccessibilityEvent.TYPE_VIEW_SCROLLED) return
-        if (!isMeaningfulVerticalScroll(event)) return
+        val verticalDeltaPx = getVerticalScrollDelta(event) ?: return
 
-        // Accessibility may send many position updates for one continuous drag/fling.
-        // Count one scroll burst after the event stream has been quiet for 450 ms.
+        // A single swipe/fling can produce many small accessibility deltas. Accumulate
+        // real vertical movement, then count one burst only after events become quiet.
+        pendingScrollDistances[pkg] = minOf(
+            dp(2000),
+            (pendingScrollDistances[pkg] ?: 0) + verticalDeltaPx
+        )
         pendingScrollCounts[pkg]?.let(handler::removeCallbacks)
         val countAfterQuietPeriod = Runnable {
             pendingScrollCounts.remove(pkg)
-            if (activePackage == pkg) {
+            val totalVerticalMovement = pendingScrollDistances.remove(pkg) ?: 0
+            if (totalVerticalMovement >= dp(32)) {
                 ScrollCounter.record(applicationContext, pkg, System.currentTimeMillis())
-                updateBubbles()
+                if (activePackage == pkg) updateBubbles()
             }
         }
         pendingScrollCounts[pkg] = countAfterQuietPeriod
         handler.postDelayed(countAfterQuietPeriod, scrollQuietPeriodMs)
     }
 
-    private fun isMeaningfulVerticalScroll(event: AccessibilityEvent): Boolean {
-        if (!event.isScrollable) return false
+    private fun getVerticalScrollDelta(event: AccessibilityEvent): Int? {
+        if (!event.isScrollable) return null
 
-        val minimumDeltaPx = dp(12)
+        val deltaX: Long
+        val deltaY: Long
         if (Build.VERSION.SDK_INT >= 28) {
-            // Prefer explicit movement deltas. A changed absolute position alone can be
-            // caused by a recycled/rebound view or a layout refresh.
-            val deltaY = event.scrollDeltaY.toLong()
-            val deltaX = event.scrollDeltaX.toLong()
-            return abs(deltaY) >= minimumDeltaPx && abs(deltaY) > abs(deltaX)
+            // Use the platform-reported change, not an absolute offset that can jump
+            // when a feed recycles or rebinds its views.
+            deltaX = event.scrollDeltaX.toLong()
+            deltaY = event.scrollDeltaY.toLong()
+        } else {
+            // Older Android versions do not expose scrollDeltaX/Y.
+            val viewKey = scrollSourceKey(event)
+            val currentPosition = Pair(event.scrollX, event.scrollY)
+            val previousPosition = legacyScrollPositions.put(viewKey, currentPosition) ?: return null
+            deltaX = (currentPosition.first - previousPosition.first).toLong()
+            deltaY = (currentPosition.second - previousPosition.second).toLong()
         }
 
-        // Android 8 and older do not expose scrollDeltaX/Y. Use a stricter position
-        // fallback, scoped to the window and accessibility source when available.
-        val viewKey = scrollSourceKey(event)
-        val currentPosition = Pair(event.scrollX, event.scrollY)
-        val previousPosition = legacyScrollPositions.put(viewKey, currentPosition) ?: return false
-        val deltaX = (currentPosition.first - previousPosition.first).toLong()
-        val deltaY = (currentPosition.second - previousPosition.second).toLong()
-        return abs(deltaY) >= minimumDeltaPx && abs(deltaY) > abs(deltaX)
+        // Reject horizontal movement and zero-delta content/layout notifications.
+        if (deltaY == 0L || abs(deltaY) <= abs(deltaX)) return null
+        return abs(deltaY).coerceAtMost(dp(2000).toLong()).toInt()
     }
 
     private fun scrollSourceKey(event: AccessibilityEvent): String {
@@ -370,6 +378,7 @@ class ScrollAccessibilityService : AccessibilityService() {
         handler.removeCallbacks(ticker)
         pendingScrollCounts.values.forEach(handler::removeCallbacks)
         pendingScrollCounts.clear()
+        pendingScrollDistances.clear()
         legacyScrollPositions.clear()
         try {
             timerBubble?.let { windowManager.removeView(it) }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.text.SimpleDateFormat
@@ -42,7 +43,7 @@ fun ScrollMeterScreen() {
     val total = stats.sumOf { it.millis }
     val scrollTotal = stats.sumOf { it.scrolls }
 
-    MaterialTheme(colorScheme = lightColorScheme()) {
+    MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF63D8E8), secondary = Color(0xFFB78CFF), background = Color(0xFF0B1020), surface = Color(0xFF151C30))) {
         Scaffold { padding ->
             LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(padding).padding(18.dp),
@@ -83,7 +84,7 @@ fun ScrollMeterScreen() {
                         context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     }
                     Text(
-                        "Why these permissions are needed:\\n• Usage Access reads foreground time for Facebook, Facebook Lite, Instagram and YouTube.\\n• Accessibility detects scroll events and displays the small floating timer/counter while one of those apps is open.\\n\\nThe service filters events by those four package names, does not retrieve screen content, and does not read messages, passwords or typed text. Scroll totals are event estimates, not exact unique posts or videos. Data stays on this phone.",
+                        "Why these permissions are needed:\n• Usage Access reads foreground time for Facebook, Facebook Lite, Instagram and YouTube.\n• Accessibility detects scroll events and displays the small floating timer/counter while one of those apps is open.\n\nThe service filters events by those four package names and reads limited accessibility metadata such as scroll deltas and view identifiers to estimate vertical scroll movements. It does not read visible text, messages, passwords or typed text. Because Android does not expose a passive global touch-release signal to this service, totals are estimates and may not equal deliberate finger swipes. Data stays on this phone.",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text(
@@ -113,7 +114,7 @@ fun ScrollMeterScreen() {
                     }
                 }
                 item {
-                    Text("Important: Android provides foreground app duration. The accessibility service counts scroll events in the four selected apps. It cannot reliably identify each distinct Reel/Short, and some app screens may not emit scroll events.", style = MaterialTheme.typography.bodySmall)
+                    Text("Important: Android provides foreground app duration. The accessibility service estimates vertical scroll movements from accessibility event deltas. It cannot prove that each movement came from a deliberate finger swipe, and some app screens may not emit scroll events.", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
